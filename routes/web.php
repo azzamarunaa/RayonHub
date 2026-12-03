@@ -46,8 +46,6 @@ Route::middleware('auth')->group(function () {
 
         Route::get('/absensi-piket', [AbsensiPiketController::class, 'index'])->name('absensi-piket.index');
         Route::post('/absensi-piket', [AbsensiPiketController::class, 'store'])->name('absensi-piket.store');
-        Route::put('/absensi-piket/{piket}', [AbsensiPiketController::class, 'update'])->name('absensi-piket.update');
-        Route::delete('/absensi-piket/{piket}', [AbsensiPiketController::class, 'destroy'])->name('absensi-piket.destroy');
         Route::get('/jadwal-piket', [JadwalPiketController::class, 'index'])->name('jadwal-piket.index');
         Route::post('/jadwal-piket', [JadwalPiketController::class, 'store'])->name('jadwal-piket.store');
         Route::delete('/jadwal-piket/{jadwal}', [JadwalPiketController::class, 'destroy'])->name('jadwal-piket.destroy');

@@ -5,7 +5,6 @@ namespace App\Http\Controllers;
 use App\Models\Aktivitas;
 use App\Models\AreaPiket;
 use App\Models\Piket;
-use App\Models\Siswa;
 use App\Models\VerifikasiArea;
 use App\Services\PiketHarianService;
 use Illuminate\Http\Request;
@@ -20,7 +19,6 @@ class AbsensiPiketController extends Controller
         $areaId = $request->query('area');
         $cari = $request->query('q');
 
-        // Pastikan data piket harian sudah dibuat dari jadwal mingguan.
         $piketHarianService->buat($rayon->id, $tanggal);
 
         $queryDasar = Piket::query()
@@ -50,7 +48,7 @@ class AbsensiPiketController extends Controller
         $jadwal = $jadwalQuery
             ->orderBy('area_piket_id')
             ->orderBy('id')
-            ->paginate(5)
+            ->paginate(12)
             ->withQueryString();
 
         $areas = AreaPiket::where('rayon_id', $rayon->id)->orderBy('id')->get();
@@ -76,11 +74,6 @@ class AbsensiPiketController extends Controller
             $labelKebersihan = 'Kurang';
         }
 
-        $siswas = Siswa::where('rayon_id', $rayon->id)
-            ->aktif()
-            ->orderBy('nama')
-            ->get(['id', 'nama', 'kelas']);
-
         return view('absensi-piket.index', [
             'tanggal' => $tanggal,
             'areaId' => $areaId,
@@ -94,57 +87,56 @@ class AbsensiPiketController extends Controller
             'totalArea' => $totalArea,
             'persenArea' => $persenArea,
             'labelKebersihan' => $labelKebersihan,
-            'siswas' => $siswas,
         ]);
     }
 
     public function store(Request $request)
     {
-        $data = $this->validasi($request, false);
+        $rayon = $this->rayon();
 
-        $piket = Piket::updateOrCreate(
-            [
-                'siswa_id' => $data['siswa_id'],
-                'tanggal' => $data['tanggal'],
-            ],
-            [
-                'area_piket_id' => $data['area_piket_id'],
-                'status' => 'terjadwal',
-            ]
-        );
+        $data = $request->validate([
+            'tanggal' => ['required', 'date'],
+            'rows' => ['required', 'array'],
+            'rows.*.status' => ['nullable', Rule::in(Piket::STATUS)],
+        ], $this->pesan(), [
+            'tanggal' => 'Tanggal',
+        ]);
 
-        $piket->load('siswa');
-        Aktivitas::catat($this->rayon()->id, 'piket', 'Jadwal piket '.$piket->siswa->nama.' ditambahkan');
+        $piketValid = Piket::whereDate('tanggal', $data['tanggal'])
+            ->whereHas('siswa', function ($query) use ($rayon) {
+                $query->where('rayon_id', $rayon->id);
+            })
+            ->whereIn('id', array_keys($data['rows']))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
 
-        return redirect()->route('absensi-piket.index', ['tanggal' => $data['tanggal']])
-            ->with('success', 'Jadwal piket berhasil ditambahkan.');
+        $jumlahDisimpan = 0;
+
+        foreach ($data['rows'] as $piketId => $baris) {
+            $piketId = (int) $piketId;
+            $status = $baris['status'] ?? null;
+
+            if (! in_array($piketId, $piketValid, true) || ! $status) {
+                continue;
+            }
+
+            Piket::whereKey($piketId)->update(['status' => $status]);
+            $jumlahDisimpan++;
+        }
+
+        if ($jumlahDisimpan > 0) {
+            $tanggalLabel = $this->parseTanggal($data['tanggal'])->translatedFormat('d M Y');
+            Aktivitas::catat($rayon->id, 'piket', 'Absensi piket '.$tanggalLabel.' berhasil disimpan');
+        }
+
+        $parameter = array_filter($request->only(['tanggal', 'q', 'area', 'page']));
+
+        return redirect()
+            ->route('absensi-piket.index', $parameter)
+            ->with('success', 'Absensi piket berhasil disimpan. '.$jumlahDisimpan.' data diperbarui.');
     }
 
-    public function update(Request $request, Piket $piket)
-    {
-        $this->pastikanMilikRayon($piket);
-        $data = $this->validasi($request, true);
-
-        $piket->update($data);
-        $piket->load('siswa');
-
-        Aktivitas::catat($this->rayon()->id, 'piket', 'Jadwal piket '.$piket->siswa->nama.' diperbarui');
-
-        return redirect()->route('absensi-piket.index', ['tanggal' => $data['tanggal']])
-            ->with('success', 'Jadwal piket berhasil diperbarui.');
-    }
-
-    public function destroy(Piket $piket)
-    {
-        $this->pastikanMilikRayon($piket);
-        $tanggal = $piket->tanggal->toDateString();
-        $piket->delete();
-
-        return redirect()->route('absensi-piket.index', ['tanggal' => $tanggal])
-            ->with('success', 'Jadwal piket dihapus.');
-    }
-
-    // Centang atau batalkan verifikasi kebersihan area.
     public function verifikasi(Request $request, AreaPiket $area)
     {
         abort_unless($area->rayon_id === $this->rayon()->id, 403);
@@ -160,41 +152,8 @@ class AbsensiPiketController extends Controller
             'diverifikasi_pada' => $sudahDiverifikasi ? null : now(),
         ]);
 
-        $parameter = array_filter($request->only(['tanggal', 'areaId', 'q', 'page']));
+        $parameter = array_filter($request->only(['tanggal', 'area', 'q', 'page']));
 
         return redirect()->route('absensi-piket.index', $parameter);
-    }
-
-    private function validasi(Request $request, bool $denganStatus): array
-    {
-        $rayonId = $this->rayon()->id;
-
-        $rules = [
-            'siswa_id' => [
-                'required',
-                Rule::exists('siswas', 'id')->where('rayon_id', $rayonId),
-            ],
-            'area_piket_id' => [
-                'required',
-                Rule::exists('area_pikets', 'id')->where('rayon_id', $rayonId),
-            ],
-            'tanggal' => ['required', 'date'],
-        ];
-
-        if ($denganStatus) {
-            $rules['status'] = ['required', Rule::in(Piket::STATUS)];
-        }
-
-        return $request->validate($rules, $this->pesan(), [
-            'siswa_id' => 'Nama siswa',
-            'area_piket_id' => 'Area',
-            'tanggal' => 'Tanggal',
-            'status' => 'Status',
-        ]);
-    }
-
-    private function pastikanMilikRayon(Piket $piket): void
-    {
-        abort_unless($piket->siswa->rayon_id === $this->rayon()->id, 403);
     }
 }
